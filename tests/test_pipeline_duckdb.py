@@ -35,14 +35,14 @@ def test_window_ingest_loads_all_tables(pylon_api, isolated_dlt):
     result = run_cli(WINDOW_ARGS + ["--sample", "1"])
 
     with db() as con:
-        assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
-        assert con.sql("select count(*) from raw_pylon.issue_messages").fetchone()[0] == 4
-        assert con.sql("select count(*) from raw_pylon.accounts").fetchone()[0] == 2
-        assert con.sql("select count(*) from raw_pylon.users").fetchone()[0] == 1
+        assert con.sql("select count(*) from raw_pylon_airflow.issues").fetchone()[0] == 3
+        assert con.sql("select count(*) from raw_pylon_airflow.issue_messages").fetchone()[0] == 4
+        assert con.sql("select count(*) from raw_pylon_airflow.accounts").fetchone()[0] == 2
+        assert con.sql("select count(*) from raw_pylon_airflow.users").fetchone()[0] == 1
         # promoted scalars + flat JSON columns landed
         row = con.sql(
             "select account_id, assignee_email, custom_fields, _deleted "
-            "from raw_pylon.issues where id = 'iss_1'"
+            "from raw_pylon_airflow.issues where id = 'iss_1'"
         ).fetchone()
         assert row[0] == "acc_for_iss_1"
         assert row[1] == "assignee@example.com"
@@ -50,7 +50,7 @@ def test_window_ingest_loads_all_tables(pylon_api, isolated_dlt):
         assert row[3] is False
         # message text stripped from HTML without escaping artifacts
         text = con.sql(
-            "select message_text from raw_pylon.issue_messages where id = 'msg_1a'"
+            "select message_text from raw_pylon_airflow.issue_messages where id = 'msg_1a'"
         ).fetchone()[0]
         assert text == 'Hello "there"'
 
@@ -63,12 +63,12 @@ def test_rerun_merges_instead_of_duplicating(pylon_api, isolated_dlt):
     run_cli(WINDOW_ARGS)
 
     with db() as con:
-        assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
+        assert con.sql("select count(*) from raw_pylon_airflow.issues").fetchone()[0] == 3
         dupes = con.sql(
-            "select id from raw_pylon.issues group by id having count(*) > 1"
+            "select id from raw_pylon_airflow.issues group by id having count(*) > 1"
         ).fetchall()
         assert dupes == []
-        assert con.sql("select count(*) from raw_pylon.issue_messages").fetchone()[0] == 4
+        assert con.sql("select count(*) from raw_pylon_airflow.issue_messages").fetchone()[0] == 4
 
 
 def test_incremental_uses_and_advances_cursor(pylon_api, isolated_dlt):
@@ -92,7 +92,7 @@ def test_incremental_uses_and_advances_cursor(pylon_api, isolated_dlt):
     assert search_bodies[-1]["filter"]["values"][0] == "2026-07-04T09:00:00Z"
 
     with db() as con:
-        assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
+        assert con.sql("select count(*) from raw_pylon_airflow.issues").fetchone()[0] == 3
 
 
 def test_messages_watermark_skips_up_to_date_issues(pylon_api, isolated_dlt):
@@ -118,7 +118,7 @@ def test_mark_deleted_flags_vanished_directory_rows(pylon_api, isolated_dlt, mon
     run_cli(WINDOW_ARGS + ["--mark-deleted"])
 
     with db() as con:
-        deleted = dict(con.sql("select id, _deleted from raw_pylon.accounts").fetchall())
+        deleted = dict(con.sql("select id, _deleted from raw_pylon_airflow.accounts").fetchall())
         assert deleted == {"acc_1": False, "acc_2": True}
 
 
@@ -129,7 +129,7 @@ def test_incremental_run_never_soft_deletes_issues(pylon_api, isolated_dlt):
     run_cli(["ingest", "--api-key", "test-key", "--destination", "duckdb", "--mark-deleted"])
 
     with db() as con:
-        flagged = con.sql("select count(*) from raw_pylon.issues where _deleted").fetchone()[0]
+        flagged = con.sql("select count(*) from raw_pylon_airflow.issues where _deleted").fetchone()[0]
         assert flagged == 0
 
 
@@ -144,7 +144,7 @@ def test_full_history_window_soft_deletes_vanished_issues(pylon_api, isolated_dl
     run_cli(full + ["--mark-deleted"])
 
     with db() as con:
-        deleted = dict(con.sql("select id, _deleted from raw_pylon.issues").fetchall())
+        deleted = dict(con.sql("select id, _deleted from raw_pylon_airflow.issues").fetchall())
         assert deleted["iss_3"] is True
         assert deleted["iss_1"] is False
 
@@ -166,7 +166,7 @@ def test_mark_deleted_survives_empty_directory_table(pylon_api, isolated_dlt, mo
     assert "RUN SUMMARY" in result.output  # did not crash at the soft-delete step
 
     with db() as con:
-        assert con.sql("select count(*) from raw_pylon.accounts").fetchone()[0] == 2
+        assert con.sql("select count(*) from raw_pylon_airflow.accounts").fetchone()[0] == 2
 
 
 def test_pending_package_recovery_does_not_skip_extract_or_tombstone(pylon_api, isolated_dlt):
@@ -180,7 +180,7 @@ def test_pending_package_recovery_does_not_skip_extract_or_tombstone(pylon_api, 
     from pylon_pipeline.ingest.settings import RATE_LIMITS
 
     client = PylonClient("test-key", pacer=EndpointPacer(RATE_LIMITS, sleeper=lambda s: None))
-    crashed = build_pipeline(destination="duckdb", dataset_name="raw_pylon")
+    crashed = build_pipeline(destination="duckdb", dataset_name="raw_pylon_airflow")
     crashed.extract(pylon_source(client=client, selected=["accounts"]))
     crashed.normalize()  # normalized but NOT loaded -> pending package
 
@@ -189,6 +189,6 @@ def test_pending_package_recovery_does_not_skip_extract_or_tombstone(pylon_api, 
     run_cli(WINDOW_ARGS + ["--mark-deleted"])
 
     with db() as con:
-        assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
-        flagged = con.sql("select count(*) from raw_pylon.accounts where _deleted").fetchone()[0]
+        assert con.sql("select count(*) from raw_pylon_airflow.issues").fetchone()[0] == 3
+        flagged = con.sql("select count(*) from raw_pylon_airflow.accounts where _deleted").fetchone()[0]
         assert flagged == 0

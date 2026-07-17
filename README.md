@@ -4,7 +4,7 @@ Production-style [Pylon](https://usepylon.com) data pipeline, split into two ind
 
 | Job | Direction | Destination / target | Credentials |
 |---|---|---|---|
-| `pylon ingest` | Pylon API → warehouse | ClickHouse Cloud database `raw_pylon` | `PYLON_API_KEY` + `DESTINATION__CLICKHOUSE__*` |
+| `pylon ingest` | Pylon API → warehouse | ClickHouse Cloud database `raw_pylon_airflow` | `PYLON_API_KEY` + `DESTINATION__CLICKHOUSE__*` |
 | `pylon sync` | warehouse → Pylon | Pylon account custom fields | `PYLON_API_KEY` + `POSTGRES_CONNECT_STRING` |
 
 Built on [dlt](https://dlthub.com) 1.x. A modern rework of the `pylon.py` script in
@@ -12,7 +12,7 @@ Metabase's `data-tools` repo, which tangled both directions into one module and
 re-scanned the full issue history from 2019 on every hourly run.
 
 ```
-Pylon API ──ingest (dlt: merge on id)──▶ ClickHouse Cloud raw_pylon
+Pylon API ──ingest (dlt: merge on id)──▶ ClickHouse Cloud raw_pylon_airflow
                                             issues, issue_messages,
                                             accounts, users, teams, contacts
 
@@ -25,7 +25,7 @@ Postgres warehouse (dbt models) ──sync──▶ Pylon account custom fields
 $ cp .env.example .env        # fill in PYLON_API_KEY + ClickHouse credentials
 $ uv sync
 $ # one-time, in the ClickHouse Cloud SQL console:
-$ #   CREATE DATABASE IF NOT EXISTS raw_pylon;
+$ #   CREATE DATABASE IF NOT EXISTS raw_pylon_airflow;
 $ uv run pylon ingest --start 2026-06-15 --sample 3     # a real timeframe test
 ```
 
@@ -45,7 +45,7 @@ $ uv run pylon ingest --start 2026-06-01 --end 2026-07-01 --sample 3
 **Incremental mode** (default, no `--start`): fetches issues **updated** since the
 stored cursor via `POST /issues/search` — this is the steady-state mode; it never
 re-scans history. The cursor is kept in dlt state *in the destination*
-(`raw_pylon._dlt_pipeline_state`), committed atomically with each successful load:
+(`raw_pylon_airflow._dlt_pipeline_state`), committed atomically with each successful load:
 a failed run never advances it, and any machine resumes where the last one stopped.
 Each run re-fetches a 1-hour `updated_at` overlap (lookback) to absorb clock skew;
 merge on `id` makes the overlap idempotent.
@@ -74,7 +74,7 @@ text (`message_text`).
 
 ### What lands in ClickHouse
 
-- One table per resource in database `raw_pylon`, **flat**: nested JSON
+- One table per resource in database `raw_pylon_airflow`, **flat**: nested JSON
   (`custom_fields`, `tags`, `csat_responses`, …) is stored as JSON strings, so a
   new Pylon custom field never mints a surprise column. Hot nested scalars are
   promoted: `account_id`, `assignee_id`, `assignee_email`, `requester_id`,
@@ -86,7 +86,7 @@ text (`message_text`).
   (they are full fetches); `issues` only when the run covered the full history
   (window mode from ≤2019 to now) — an incremental run *must not* tombstone
   quiet issues, and the CLI enforces that. Consumers filter `WHERE NOT _deleted`.
-- dlt audit columns `_dlt_load_id` / `_dlt_id`; load history in `raw_pylon._dlt_loads`
+- dlt audit columns `_dlt_load_id` / `_dlt_id`; load history in `raw_pylon_airflow._dlt_loads`
   (`status = 0` rows are committed loads).
 
 ### Visibility
@@ -131,9 +131,9 @@ both sides and logs each would-be create/PATCH with the exact payload.
 One-time, as admin in the Cloud SQL console:
 
 ```sql
-CREATE DATABASE IF NOT EXISTS raw_pylon;
+CREATE DATABASE IF NOT EXISTS raw_pylon_airflow;
 -- with a dedicated user:
-GRANT CREATE TABLE, DROP TABLE, ALTER, TRUNCATE, SELECT, INSERT ON raw_pylon.* TO pylon_etl;
+GRANT CREATE TABLE, DROP TABLE, ALTER, TRUNCATE, SELECT, INSERT ON raw_pylon_airflow.* TO pylon_etl;
 GRANT SELECT ON INFORMATION_SCHEMA.* TO pylon_etl;
 ```
 

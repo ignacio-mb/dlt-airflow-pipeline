@@ -17,8 +17,9 @@ PIPELINE_NAME = "pylon"
 
 def build_pipeline(destination="clickhouse", dataset_name=""):
     """House pattern (data-tools build_dlt_pipeline): ClickHouse gets a dedicated
-    database (raw_pylon, from credentials) and an empty dataset_name, so tables
-    land as raw_pylon.issues rather than raw_pylon.raw_pylon___issues.
+    database (raw_pylon_airflow, from credentials) and an empty dataset_name, so
+    tables land as raw_pylon_airflow.issues rather than
+    raw_pylon_airflow.raw_pylon_airflow___issues.
 
     Schema YAML is exported (and imported, when reviewed overrides exist) from
     schemas/ when running from the project root, making schema evolution

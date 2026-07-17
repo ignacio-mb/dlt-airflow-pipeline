@@ -61,7 +61,7 @@ def cli():
 @click.option("--verbose", is_flag=True, help="Debug logging (per-message-fetch detail).")
 def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n,
            budget_minutes, destination, verbose):
-    """Ingest Pylon data into the warehouse (database raw_pylon)."""
+    """Ingest Pylon data into the warehouse (database raw_pylon_airflow)."""
     from .ingest.client import PylonClient
     from .ingest.soft_delete import mark_deleted
     from .ingest.source import ALL_RESOURCES, pylon_source
@@ -104,7 +104,7 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
 
     pipeline = build_pipeline(
         destination=destination,
-        dataset_name="" if destination == "clickhouse" else "raw_pylon",
+        dataset_name="" if destination == "clickhouse" else "raw_pylon_airflow",
     )
     client = PylonClient(api_key)
 
