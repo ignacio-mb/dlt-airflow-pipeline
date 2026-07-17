@@ -75,23 +75,35 @@ def issues_incremental_resource(client, lookback_seconds=INCREMENTAL_LOOKBACK_SE
         stored = state.get("last_updated_at") or BACKFILL_START
         cursor = pendulum.parse(str(stored))
         since = cursor.subtract(seconds=lookback_seconds)
-        log.info("[issues] incremental: updated_at after %s (cursor %s minus %ds lookback)",
-                 rfc3339(since), rfc3339(cursor), lookback_seconds)
+        now = pendulum.now("UTC")
+        log.info("[issues] incremental: updated_at in [%s, %s] (cursor %s minus %ds lookback)",
+                 rfc3339(since), rfc3339(now), rfc3339(cursor), lookback_seconds)
 
-        body = {
-            "filter": {"field": "updated_at", "operator": "time_is_after", "value": rfc3339(since)},
-            "limit": ISSUES_SEARCH_PAGE_LIMIT,
-        }
         max_seen = cursor
         total = 0
-        for page in client.paginate_search(body):
-            for record in page:
-                flat = flatten_issue(record)
-                updated_at = flat.get("updated_at")
-                if updated_at is not None and updated_at > max_seen:
-                    max_seen = updated_at
-                yield flat
-            total += len(page)
+        # Bound each search to a <=30-day time_range: Pylon caps its GET time
+        # windows at 30 days, and an open-ended time_is_after from 2019 (first
+        # run / post-backfill) is the risky case. In steady state `since` is
+        # within the last 30 days, so this is a single window. Contiguous
+        # windows share their boundary instant; merge on id dedupes the overlap.
+        for window_start, window_end in iter_windows(since, now):
+            body = {
+                "filter": {
+                    "field": "updated_at",
+                    "operator": "time_range",
+                    "values": [rfc3339(window_start), rfc3339(window_end)],
+                },
+                "limit": ISSUES_SEARCH_PAGE_LIMIT,
+            }
+            label = f"issues/search {window_start:%Y-%m-%d}→{window_end:%Y-%m-%d}"
+            for page in client.paginate_search(body, label=label):
+                for record in page:
+                    flat = flatten_issue(record)
+                    updated_at = flat.get("updated_at")
+                    if updated_at is not None and updated_at > max_seen:
+                        max_seen = updated_at
+                    yield flat
+                total += len(page)
 
         state["last_updated_at"] = max_seen.isoformat()
         log.info("[issues] incremental fetched %d updated issues; cursor now %s", total, max_seen.isoformat())

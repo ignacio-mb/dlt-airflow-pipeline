@@ -101,8 +101,9 @@ def pylon_api(requests_mock):
 
     def search_endpoint(request, context):
         body = json.loads(request.text)
-        since = body["filter"]["value"].upper()
-        matching = [i for i in ISSUES if i["updated_at"] > since]
+        # incremental mode sends a bounded updated_at time_range: values=[start, end]
+        start, end = (v.upper() for v in body["filter"]["values"])
+        matching = [i for i in ISSUES if start <= i["updated_at"] <= end]
         return _paged(matching, body.get("cursor"), page_size=2)
 
     def directory_endpoint(name):

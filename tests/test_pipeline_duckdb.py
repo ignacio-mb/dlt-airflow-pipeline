@@ -1,6 +1,7 @@
 """End-to-end pipeline tests against duckdb, driven through the real CLI."""
 
 import duckdb
+import pendulum
 import pytest
 from click.testing import CliRunner
 
@@ -21,7 +22,8 @@ def run_cli(args):
 
 
 def db():
-    return duckdb.connect("pylon.duckdb", read_only=True)
+    # build_pipeline namespaces non-clickhouse destinations: pylon_duckdb.duckdb
+    return duckdb.connect("pylon_duckdb.duckdb", read_only=True)
 
 
 @pytest.fixture(autouse=True)
@@ -74,15 +76,20 @@ def test_incremental_uses_and_advances_cursor(pylon_api, isolated_dlt):
              "--resources", "issues"])
 
     search_bodies = [r.json() for r in pylon_api.request_history if r.path == "/issues/search"]
-    # first run: cursor is BACKFILL_START minus the 3600s lookback
-    assert search_bodies[0]["filter"]["value"] == "2018-12-31T23:00:00Z"
+    # first run: windowed time_range search starting at BACKFILL_START minus the 3600s lookback
+    assert search_bodies[0]["filter"]["operator"] == "time_range"
     assert search_bodies[0]["filter"]["field"] == "updated_at"
+    assert search_bodies[0]["filter"]["values"][0] == "2018-12-31T23:00:00Z"
+    # every window spans <= 30 days
+    for body in search_bodies:
+        lo, hi = (pendulum.parse(v) for v in body["filter"]["values"])
+        assert (hi - lo).in_days() <= 30
 
     run_cli(["ingest", "--api-key", "test-key", "--destination", "duckdb",
              "--resources", "issues"])
     search_bodies = [r.json() for r in pylon_api.request_history if r.path == "/issues/search"]
-    # second run: max updated_at seen (2026-07-04T10:00:00Z) minus 1h lookback
-    assert search_bodies[-1]["filter"]["value"] == "2026-07-04T09:00:00Z"
+    # second run: single window from max updated_at seen (2026-07-04T10:00:00Z) minus 1h lookback
+    assert search_bodies[-1]["filter"]["values"][0] == "2026-07-04T09:00:00Z"
 
     with db() as con:
         assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
@@ -123,4 +130,65 @@ def test_incremental_run_never_soft_deletes_issues(pylon_api, isolated_dlt):
 
     with db() as con:
         flagged = con.sql("select count(*) from raw_pylon.issues where _deleted").fetchone()[0]
+        assert flagged == 0
+
+
+def test_full_history_window_soft_deletes_vanished_issues(pylon_api, isolated_dlt, monkeypatch):
+    import tests.conftest as fixtures
+
+    # a full-history window (2019 -> now) is the reconcile that IS allowed to
+    # tombstone issues absent from the fetch
+    full = ["ingest", "--api-key", "test-key", "--destination", "duckdb", "--start", "2019-01-01"]
+    run_cli(full)
+    monkeypatch.setattr(fixtures, "ISSUES", fixtures.ISSUES[:2])  # iss_3 vanishes
+    run_cli(full + ["--mark-deleted"])
+
+    with db() as con:
+        deleted = dict(con.sql("select id, _deleted from raw_pylon.issues").fetchall())
+        assert deleted["iss_3"] is True
+        assert deleted["iss_1"] is False
+
+
+def test_end_before_start_is_rejected(pylon_api, isolated_dlt):
+    result = CliRunner().invoke(cli, [
+        "ingest", "--api-key", "test-key", "--destination", "duckdb",
+        "--start", "2026-06-01", "--end", "2026-05-01",
+    ])
+    assert result.exit_code != 0
+    assert "must be after" in result.output
+
+
+def test_mark_deleted_survives_empty_directory_table(pylon_api, isolated_dlt, monkeypatch):
+    import tests.conftest as fixtures
+
+    monkeypatch.setitem(fixtures.DIRECTORY, "teams", [])  # teams table never gets created
+    result = run_cli(WINDOW_ARGS + ["--mark-deleted"])
+    assert "RUN SUMMARY" in result.output  # did not crash at the soft-delete step
+
+    with db() as con:
+        assert con.sql("select count(*) from raw_pylon.accounts").fetchone()[0] == 2
+
+
+def test_pending_package_recovery_does_not_skip_extract_or_tombstone(pylon_api, isolated_dlt):
+    from pylon_pipeline.ingest.source import pylon_source
+    from pylon_pipeline.warehouse import build_pipeline
+
+    # Simulate a previous crash after normalize but before load: a pending
+    # package sits in the duckdb pipeline's working dir.
+    from pylon_pipeline.ingest.client import PylonClient
+    from pylon_pipeline.ingest.pacing import EndpointPacer
+    from pylon_pipeline.ingest.settings import RATE_LIMITS
+
+    client = PylonClient("test-key", pacer=EndpointPacer(RATE_LIMITS, sleeper=lambda s: None))
+    crashed = build_pipeline(destination="duckdb", dataset_name="raw_pylon")
+    crashed.extract(pylon_source(client=client, selected=["accounts"]))
+    crashed.normalize()  # normalized but NOT loaded -> pending package
+
+    # A real run with --mark-deleted must recover the package, still fetch this
+    # run's data, and not tombstone anything from the stale load id.
+    run_cli(WINDOW_ARGS + ["--mark-deleted"])
+
+    with db() as con:
+        assert con.sql("select count(*) from raw_pylon.issues").fetchone()[0] == 3
+        flagged = con.sql("select count(*) from raw_pylon.accounts where _deleted").fetchone()[0]
         assert flagged == 0

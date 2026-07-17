@@ -14,6 +14,8 @@ rather than stuck asynchronously in system.mutations.
 
 import logging
 
+from dlt.destinations.exceptions import DatabaseUndefinedRelation
+
 log = logging.getLogger(__name__)
 
 
@@ -28,7 +30,13 @@ def mark_deleted(pipeline, tables, load_ids):
         for table in tables:
             qualified = client.make_qualified_table_name(table)
             predicate = f"_dlt_load_id NOT IN ({in_list}) AND _deleted = false"
-            [(stale,)] = client.execute_sql(f"SELECT count(*) FROM {qualified} WHERE {predicate}")
+            try:
+                [(stale,)] = client.execute_sql(f"SELECT count(*) FROM {qualified} WHERE {predicate}")
+            except DatabaseUndefinedRelation:
+                # Resource yielded zero rows, so dlt never created the table. Nothing to reconcile.
+                log.info("[soft-delete] %s: table does not exist yet — skipped", table)
+                marked[table] = 0
+                continue
             if stale:
                 if is_clickhouse:
                     client.execute_sql(

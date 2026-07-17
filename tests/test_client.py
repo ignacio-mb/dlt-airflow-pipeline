@@ -1,4 +1,14 @@
+import pytest
+from requests import HTTPError
+
+from pylon_pipeline.ingest.client import PylonClient, PylonPaginator
 from pylon_pipeline.ingest.pacing import EndpointPacer
+
+
+@pytest.fixture(autouse=True)
+def _no_glitch_sleep(monkeypatch):
+    # the paginator's glitch-retry backoff uses client.time.sleep; keep tests fast
+    monkeypatch.setattr("pylon_pipeline.ingest.client.time.sleep", lambda seconds: None)
 
 
 def test_paginate_get_follows_cursor_until_has_next_page_false(client):
@@ -24,8 +34,8 @@ def test_paginate_get_pages_through_multiple_pages(client):
 
 
 def test_paginate_search_sends_cursor_in_body(client, pylon_api):
-    body = {"filter": {"field": "updated_at", "operator": "time_is_after",
-                       "value": "2026-01-01T00:00:00Z"}, "limit": 500}
+    body = {"filter": {"field": "updated_at", "operator": "time_range",
+                       "values": ["2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z"]}, "limit": 500}
     pages = list(client.paginate_search(body))
     records = [record for page in pages for record in page]
     assert [r["id"] for r in records] == ["iss_1", "iss_2", "iss_3"]
@@ -50,6 +60,48 @@ def test_pacer_counts_and_spaces_requests(client, fast_pacer):
         family="issues_list",
     ))
     assert fast_pacer.requests_made["issues_list"] == 2  # two pages -> two paced requests
+
+
+def test_glitched_empty_data_page_retries_same_cursor(requests_mock, fast_pacer):
+    # First call to page 1 glitches (has_next_page true, no data list); retry succeeds.
+    responses = [
+        {"json": {"pagination": {"cursor": "c2", "has_next_page": True}}},   # glitch, no "data"
+        {"json": {"data": [{"id": "a"}, {"id": "b"}], "pagination": {"has_next_page": False}}},
+    ]
+    requests_mock.get("https://api.usepylon.com/accounts", responses)
+    client = PylonClient("k", pacer=fast_pacer)
+    records = client.fetch_all("accounts")
+    assert [r["id"] for r in records] == ["a", "b"]
+    # both requests hit the same (initial, cursorless) page
+    reqs = [r for r in requests_mock.request_history if r.path == "/accounts"]
+    assert len(reqs) == 2
+    assert all("cursor" not in r.qs for r in reqs)
+
+
+def test_glitched_pages_eventually_give_up_loudly(requests_mock, fast_pacer):
+    requests_mock.get("https://api.usepylon.com/accounts",
+                      json={"pagination": {"cursor": "c", "has_next_page": True}})  # always glitched
+    client = PylonClient("k", pacer=fast_pacer)
+    with pytest.raises(RuntimeError, match="glitched"):
+        client.fetch_all("accounts")
+
+
+def test_paginator_glitch_retry_does_not_sleep_in_tests():
+    # constructing with an injected no-op sleeper keeps the retry test fast
+    paginator = PylonPaginator(cursor_path="pagination.cursor", cursor_param="cursor",
+                               has_more_path="pagination.has_next_page", sleeper=lambda s: None)
+    assert paginator._glitch_retries == 0
+
+
+def test_write_request_not_retried_on_5xx(requests_mock, fast_pacer):
+    # request_json uses the write session (429-only retry): a 502 must surface once,
+    # never re-sent (a re-sent POST would duplicate a Pylon account).
+    requests_mock.post("https://api.usepylon.com/accounts", status_code=502, json={"error": "bad gateway"})
+    client = PylonClient("k", pacer=fast_pacer)
+    with pytest.raises(HTTPError):
+        client.request_json("POST", "accounts", {"name": "x"})
+    posts = [r for r in requests_mock.request_history if r.method == "POST"]
+    assert len(posts) == 1
 
 
 def test_pacer_sleeps_only_the_remaining_interval():

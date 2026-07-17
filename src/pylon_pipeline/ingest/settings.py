@@ -5,13 +5,14 @@ API_URL = "https://api.usepylon.com"
 BACKFILL_START = "2019-01-01"
 
 # Requests per minute per endpoint family, from https://docs.usepylon.com.
-# The directory endpoints (accounts/users/teams/contacts) don't document a
-# limit; 30/min is a conservative guess.
+# GET /accounts, /users, /teams and /contacts each document 60/min; they share
+# one pacer family and are fetched sequentially, so pacing at 60 stays within
+# each endpoint's own budget.
 RATE_LIMITS = {
     "issues_list": 10,
     "issues_search": 20,
     "messages": 20,
-    "directory": 30,
+    "directory": 60,
 }
 
 # GET /issues requires start_time/end_time and caps the window at 30 days.

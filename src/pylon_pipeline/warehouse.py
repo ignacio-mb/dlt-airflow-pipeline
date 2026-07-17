@@ -31,8 +31,12 @@ def build_pipeline(destination="clickhouse", dataset_name=""):
         kwargs["export_schema_path"] = str(export_dir)
     if import_dir.is_dir():
         kwargs["import_schema_path"] = str(import_dir)
+    # Non-production destinations get their own pipeline (working dir + state),
+    # so a local duckdb smoke run can't advance the production incremental
+    # cursor that lives in the shared ~/.dlt/pipelines/<name> state.
+    pipeline_name = PIPELINE_NAME if destination == "clickhouse" else f"{PIPELINE_NAME}_{destination}"
     return dlt.pipeline(
-        pipeline_name=PIPELINE_NAME,
+        pipeline_name=pipeline_name,
         destination=destination,
         dataset_name=dataset_name,
         **kwargs,

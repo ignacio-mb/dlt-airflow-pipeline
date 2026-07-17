@@ -78,17 +78,26 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
             raise click.BadParameter(f"unknown resources: {', '.join(sorted(unknown))} "
                                      f"(valid: {', '.join(ALL_RESOURCES)})")
 
+    run_started_at = pendulum.now("UTC")
     mode = mode or ("window" if start else "incremental")
     if mode == "window":
         if start is None:
             raise click.BadParameter("--mode window requires --start")
         start = pendulum.instance(start, tz="UTC")
-        end = pendulum.instance(end, tz="UTC") if end else pendulum.now("UTC")
+        end = pendulum.instance(end, tz="UTC") if end else run_started_at
+        if end <= start:
+            raise click.BadParameter(
+                f"--end ({end.isoformat()}) must be after --start ({start.isoformat()})")
+        # Whether the window reaches (roughly) up to now — evaluated here, not
+        # after the multi-hour load, so a long full-history reconcile still
+        # qualifies for the issues soft-delete pass.
+        end_is_current = end >= run_started_at.subtract(hours=1)
         log.info("ingest: WINDOW mode %s → %s (issues filtered on created_at — API constraint)",
                  start.isoformat(), end.isoformat())
     else:
         if start or end:
             raise click.BadParameter("--start/--end only apply to window mode")
+        end_is_current = False
         log.info("ingest: INCREMENTAL mode (issues updated since the stored cursor)")
 
     log.info("resources: %s · destination: %s", ", ".join(selected), destination)
@@ -98,6 +107,17 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
         dataset_name="" if destination == "clickhouse" else "raw_pylon",
     )
     client = PylonClient(api_key)
+
+    # A previous run may have crashed after normalize but before load, leaving a
+    # pending load package. dlt's run(source) would load THAT package and exit
+    # without extracting our source — silently skipping this run's fetch and,
+    # with --mark-deleted, tombstoning everything not in the stale package.
+    # Drain it first; its load id must NOT count toward this run's soft-delete.
+    if pipeline.has_pending_data:
+        log.warning("[recovery] loading pending package(s) from a previous crashed run before extracting")
+        recovery = pipeline.run()
+        if recovery is not None:
+            recovery.raise_on_failed_jobs()
 
     started = time.monotonic()
     load_infos = []
@@ -109,8 +129,9 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
         info.raise_on_failed_jobs()
         load_infos.append(info)
         norm_info = pipeline.last_trace.last_normalize_info
-        for table, count in (norm_info.row_counts or {}).items():
-            rows_this_run[table] += count
+        if norm_info is not None:
+            for table, count in (norm_info.row_counts or {}).items():
+                rows_this_run[table] += count
 
     # Phase 1: issues + directory. Phase 2: messages — separate so the messages
     # worklist (computed from the warehouse at extract time) sees the issues
@@ -138,7 +159,7 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
             mode == "window"
             and "issues" in phase1
             and start <= pendulum.parse(BACKFILL_START)
-            and end >= pendulum.now("UTC").subtract(hours=1)
+            and end_is_current
         )
         if covered_full_history:
             eligible.append("issues")
