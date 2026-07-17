@@ -1,14 +1,13 @@
 [project]
 name = "pylon-pipeline"
 version = "0.1.0"
-description = "Pylon -> ClickHouse ingestion (dlt) and warehouse -> Pylon reverse-ETL, as two separate jobs"
+description = "Pylon -> ClickHouse ingestion (dlt)"
 requires-python = ">=3.11"
 dependencies = [
     "dlt[clickhouse]>=1.28.1,<2",
     "beautifulsoup4>=4.12",
     "click>=8.1",
     "pendulum>=3.0",
-    "psycopg2-binary>=2.9",
     "python-dotenv>=1.0",
 ]
 

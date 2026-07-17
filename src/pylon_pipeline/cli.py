@@ -1,8 +1,4 @@
-"""CLI: two independent jobs.
-
-- `pylon ingest` — Pylon API -> ClickHouse (dlt).
-- `pylon sync`   — reverse-ETL: warehouse accounts -> Pylon custom fields.
-"""
+"""CLI: `pylon ingest` — Pylon API -> ClickHouse (dlt)."""
 
 import logging
 import os
@@ -32,7 +28,7 @@ RUNTIME_DEFAULTS = {
 
 @click.group()
 def cli():
-    """Pylon pipeline: `ingest` (Pylon -> ClickHouse) and `sync` (warehouse -> Pylon)."""
+    """Pylon pipeline: `ingest` (Pylon -> ClickHouse)."""
     load_dotenv()
     for key, value in RUNTIME_DEFAULTS.items():
         os.environ.setdefault(key, value)
@@ -179,23 +175,3 @@ def ingest(api_key, start, end, resources_csv, mode, mark_deleted_flag, sample_n
         requests_by_family=dict(client.pacer.requests_made),
         elapsed_seconds=time.monotonic() - started,
     )
-
-
-@cli.command()
-@click.option("--api-key", envvar="PYLON_API_KEY", required=True,
-              help="Pylon API key (env: PYLON_API_KEY).")
-@click.option("--postgres-connect-string", envvar="POSTGRES_CONNECT_STRING", required=True,
-              help="Postgres warehouse with the dbt models (env: POSTGRES_CONNECT_STRING).")
-@click.option("--dry-run", is_flag=True,
-              help="Log every intended create/update without writing to Pylon.")
-@click.option("--verbose", is_flag=True, help="Debug logging (per-account skip detail).")
-def sync(api_key, postgres_connect_string, dry_run, verbose):
-    """Reverse-ETL: push warehouse account data to Pylon custom fields."""
-    from .ingest.client import PylonClient
-    from .sync.account_sync import run_sync
-
-    setup_logging(verbose)
-    client = PylonClient(api_key)
-    counts = run_sync(client, postgres_connect_string, dry_run=dry_run)
-    if counts["errors"]:
-        raise SystemExit(1)

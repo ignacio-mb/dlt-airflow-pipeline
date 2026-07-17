@@ -1,22 +1,20 @@
 # pylon-clickhouse-pipeline
 
-Production-style [Pylon](https://usepylon.com) data pipeline, split into two independent jobs:
+Production-style [Pylon](https://usepylon.com) → ClickHouse Cloud ingestion.
 
-| Job | Direction | Destination / target | Credentials |
-|---|---|---|---|
-| `pylon ingest` | Pylon API → warehouse | ClickHouse Cloud database `raw_pylon_airflow` | `PYLON_API_KEY` + `DESTINATION__CLICKHOUSE__*` |
-| `pylon sync` | warehouse → Pylon | Pylon account custom fields | `PYLON_API_KEY` + `POSTGRES_CONNECT_STRING` |
+| Direction | Destination | Credentials |
+|---|---|---|
+| Pylon API → warehouse | ClickHouse Cloud database `raw_pylon_airflow` | `PYLON_API_KEY` + `DESTINATION__CLICKHOUSE__*` |
 
-Built on [dlt](https://dlthub.com) 1.x. A modern rework of the `pylon.py` script in
-Metabase's `data-tools` repo, which tangled both directions into one module and
-re-scanned the full issue history from 2019 on every hourly run.
+Built on [dlt](https://dlthub.com) 1.x. A modern rework of the ingestion half of
+the `pylon.py` script in Metabase's `data-tools` repo, which re-scanned the full
+issue history from 2019 on every hourly run. (The repo's reverse-ETL half —
+warehouse → Pylon custom fields — is out of scope here.)
 
 ```
 Pylon API ──ingest (dlt: merge on id)──▶ ClickHouse Cloud raw_pylon_airflow
                                             issues, issue_messages,
                                             accounts, users, teams, contacts
-
-Postgres warehouse (dbt models) ──sync──▶ Pylon account custom fields
 ```
 
 ## Quickstart
@@ -29,7 +27,7 @@ $ #   CREATE DATABASE IF NOT EXISTS raw_pylon_airflow;
 $ uv run pylon ingest --start 2026-06-15 --sample 3     # a real timeframe test
 ```
 
-## Job 1: `pylon ingest`
+## `pylon ingest`
 
 ### Two modes
 
@@ -69,7 +67,7 @@ text (`message_text`).
 | `--mark-deleted` | Reconciliation: flag rows absent from this run's complete fetches as `_deleted` |
 | `--budget-minutes N` | Wall-clock cap for the per-issue messages fetch (default 25 in incremental mode; the rest resumes next run) |
 | `--mode window\|incremental` | Force a mode (default: window iff `--start` given) |
-| `--destination duckdb` | Local smoke-test destination (writes `pylon.duckdb` in cwd) |
+| `--destination duckdb` | Local smoke-test destination (writes `pylon_duckdb.duckdb` in cwd) |
 | `--verbose` | Debug logging (per-message-fetch detail) |
 
 ### What lands in ClickHouse
@@ -109,23 +107,6 @@ CLI). Issues gone from Pylon (HTTP 400/404/410 on their messages) are skipped, n
 fatal. If a run dies mid-load, the next merge run converges the tables; cursors
 never advance on failure.
 
-## Job 2: `pylon sync`
-
-Faithful port of the data-tools reverse-ETL: reads account rows from the Postgres
-warehouse dbt models, matches them to Pylon accounts (by `customer_id` custom
-field, falling back to primary domain), updates changed custom fields under
-per-field update rules, and creates missing accounts (POST then PATCH, because
-Pylon doesn't reliably set custom fields on create). Higher-priority warehouse
-rows (active → non-trial → higher value) claim shared Pylon accounts first.
-
-```console
-$ uv run pylon sync --dry-run      # log every intended write, touch nothing
-$ uv run pylon sync                # do it
-```
-
-Exits non-zero if any account errored. Start with `--dry-run` — it fetches from
-both sides and logs each would-be create/PATCH with the exact payload.
-
 ## ClickHouse Cloud setup
 
 One-time, as admin in the Cloud SQL console:
@@ -159,6 +140,9 @@ reconciliation, and the incremental-never-tombstones-issues guard.
 
 ## Roadmap (designed, deferred)
 
-Airflow 3 DAGs (hourly ingest / param-driven backfill / weekly reconcile) with
-Slack failure callbacks and data-quality checks, Docker Compose stack, and the
-Fivetran cutover playbook (parallel-run validation, dbt/Metabase repointing).
+- The reverse-ETL job (warehouse dbt models → Pylon account custom fields) that
+  the original `data-tools` script also carries — omitted here to keep this
+  focused on ingestion.
+- Airflow 3 DAGs (hourly ingest / param-driven backfill / weekly reconcile) with
+  Slack failure callbacks and data-quality checks, Docker Compose stack, and the
+  Fivetran cutover playbook (parallel-run validation, dbt/Metabase repointing).

@@ -84,7 +84,7 @@ def _post_paginator():
 
 
 class PylonClient:
-    def __init__(self, api_key, pacer=None, session=None, write_session=None):
+    def __init__(self, api_key, pacer=None, session=None):
         self.pacer = pacer or EndpointPacer(RATE_LIMITS)
         self._auth = BearerTokenAuth(api_key)
         self._client = RESTClient(
@@ -94,11 +94,6 @@ class PylonClient:
             data_selector="data",
             session=session or Client(raise_for_status=False).session,
         )
-        # Writes (reverse-ETL POST/PATCH) must NOT be retried on 5xx: a POST
-        # /accounts that 5xx'd after Pylon committed the create would duplicate
-        # the account. Retry only 429 (matching the legacy behavior); a 5xx
-        # surfaces to run_sync's per-account try/except for a safe re-run.
-        self._write_session = write_session or Client(raise_for_status=False, status_codes=[429]).session
 
     def _page_hook(self, family, label, level=logging.INFO):
         """Response hook: fail loudly on error statuses (the session has already
@@ -140,31 +135,6 @@ class PylonClient:
             paginator=_post_paginator(),
             hooks={"response": [self._page_hook("issues_search", label)]},
         )
-
-    def fetch_all(self, path, family="directory", label=None):
-        """All records from a paginated GET endpoint as one list."""
-        return [
-            record
-            for page in self.paginate_get(path, {"limit": 999}, family=family, label=label)
-            for record in page
-        ]
-
-    def request_json(self, method, path, payload=None, family="directory"):
-        """Single non-paginated request (used by the reverse-ETL job's writes).
-
-        Uses the write session (429-only retry), so a 5xx after a committed
-        write is not silently re-sent.
-        """
-        self.pacer.wait(family)
-        response = self._write_session.request(
-            method,
-            f"{API_URL}/{path}",
-            json=payload,
-            auth=self._auth,
-            headers={"Content-Type": "application/json", "Cache-Control": "no-cache"},
-        )
-        response.raise_for_status()
-        return response.json() if response.content else None
 
     def get_issue_messages(self, issue_id):
         """All messages for one issue, or None if the issue is gone/scrubbed.
