@@ -1,5 +1,6 @@
 # pylon-clickhouse-pipeline
 
+
 Production-style [Pylon](https://usepylon.com) → ClickHouse Cloud ingestion.
 
 | Direction | Destination | Credentials |
@@ -16,6 +17,7 @@ Pylon API ──ingest (dlt: merge on id)──▶ ClickHouse Cloud raw_pylon_ai
                                             issues, issue_messages,
                                             accounts, users, teams, contacts
 ```
+<img width="1914" height="922" alt="Screenshot 2026-07-20 at 9 29 09 AM" src="https://github.com/user-attachments/assets/6e984a20-1825-4964-a1cb-f6f89e23cf6e" />
 
 ## Quickstart
 
